@@ -1,0 +1,143 @@
+// ============================================================================
+// main.rs: INTERACTIVE CONSOLE for the SignedOff ecosystem.
+//// ============================================================================
+
+mod agreement;
+mod session;
+mod block;
+mod chain;
+mod root_layer;
+mod pedal_chain;
+mod distribution;
+
+use agreement::{Agreement, Track, Provenance, SplitShare, Signature};
+use session::Session;
+use chain::Chain;
+use std::io::{self, Write};
+
+fn ask(prompt: &str) -> String {
+    print!("{prompt}");
+    io::stdout().flush().unwrap();
+    let mut s = String::new();
+    io::stdin().read_line(&mut s).unwrap();
+    s.trim().to_string()
+}
+
+fn now(counter: &mut u64) -> u64 {
+    *counter += 60;
+    1_700_000_000 + *counter
+}
+
+fn main() {
+    let mut eco = Chain::new();
+    let mut clock: u64 = 0;
+    let mut pending: Option<Session> = None;
+
+    println!(" SignedOff Ecosystem Console");
+    println!("=========================================");
+    println!("D1: agreement ledger · D2: distribution ledger· D3: root · D4 anchor");
+
+    loop {
+        println!("\n--- menu ---");
+        println!(" 1) New track + splits");
+        println!(" 2) Sign");
+        println!(" 3) Distribute");
+        println!(" 4) View state of ecosystem");
+        println!(" 5) Tamper test");
+        println!(" 0) Quit");
+        let choice = ask("> ");
+
+        match choice.as_str() {
+            "1" => {
+                let title = ask("Track title: ");
+                let master = ask("Master file hash (type anything): ");
+                let place  = ask("Location (e.g. Kigali, RW): ");
+                let n: usize = ask("How many collaborators? ").parse().unwrap_or(0);
+                let (mut splits, mut required, mut creators) = (vec![], vec![], vec![]);
+                for i in 0..n {
+                    let name = ask(&format!("  collaborator {} name: ", i + 1));
+                    let pct: f64 = ask("  their split %: ").parse().unwrap_or(0.0);
+                    let rights = ask("  rights type (master/publishing/mechanical): ");
+                    splits.push(SplitShare { owner: name.clone(), percentage: pct, rights_type: rights });
+                    required.push(name.clone());
+                    creators.push(name);
+                }
+                let ts = now(&mut clock);
+                let agreement = Agreement {
+                    track: Track { track_id: format!("trk_{ts}"), title, master_file_hash: master, uploaded_at: ts },
+                    provenance: Provenance { created_by: creators, place, created_at: ts },
+                    splits, required_signers: required, signatures: vec![],
+                };
+                pending = Some(Session::open(agreement));
+                println!("Session opened. Status: ESCROW. Sign with each required party.");
+            }
+            "2" => {
+                match pending.as_mut() {
+                    None => println!("No open session. Please create session."),
+                    Some(sess) => {
+                        let name = ask("Sign as (party name): ");
+                        let ts = now(&mut clock);
+                        match sess.try_sign(Signature { signer: name.clone(), confirmed: true, signed_at: ts }) {
+                            Ok(true) => {
+                                // escrow complete. AUTO-SEAL
+                                let sess_done = pending.take().unwrap();
+                                let ts2 = now(&mut clock);
+                                match eco.seal(&sess_done, ts2) {
+                                    Ok(_) => println!("Signed by{name}. Escrow complete."),
+                                    Err(e) => { println!("seal error: {e}"); pending = Some(sess_done); }
+                                }
+                            }
+                            Ok(false) => println!("Signed by {name}. Waiting on other required parties."),
+                            Err(reason) => {
+                                // REJECTED signature anchors as a fraud trace on D4
+                                println!("REJECTED: {reason}");
+                                eco.record_rejected_signature(&name, &reason, ts);
+                                println!("(rejected signature attempt)");
+                            }
+                        }
+                    }
+                }
+            }
+            "3" => {
+                let pro = ask("Distributor / PRO name: ");
+                let ts = now(&mut clock);
+                match eco.distribute(&pro, ts) {
+                    Ok(_) => println!("Handed to {pro}."),
+                    Err(e) => println!("{e}"),
+                }
+            }
+            "4" => {
+                println!("\n---= ECOSYSTEM STATE ----");
+                println!("D1 sealed agreements: {}", eco.blocks.len() - 1);
+                for b in eco.blocks.iter().skip(1) {
+                    println!("   • {} | {} | master {} | hash {}...",
+                        b.agreement.track.title,
+                        b.agreement.splits.iter().map(|s| format!("{}={}%", s.owner, s.percentage)).collect::<Vec<_>>().join(" "),
+                        b.agreement.track.master_file_hash, &b.hash[..12]);
+                }
+                println!("D2 handoffs: {}", eco.distribution.blocks.len());
+                for d in &eco.distribution.blocks {
+                    println!("   • -> {} | hash {}...", d.distributor, &d.hash[..12]);
+                }
+                println!("D3 root: {}...", &eco.root_layer.root[..16]);
+                println!("D4 ANCHOR: every move in order ({} blocks):", eco.pedal_chain.blocks.len());
+                for pb in eco.pedal_chain.blocks.iter().skip(1) {
+                    println!("   [{}] {:?}  {}  hash {}...", pb.index, pb.kind, pb.detail, &pb.hash[..12]);
+                }
+                println!("D1 valid? {} | D4 valid? {} | Interlocked? {}",
+                    eco.is_valid(), eco.pedal_chain.is_valid(), eco.interlock_valid());
+                println!("===========================");
+            }
+            "5" => {
+                if eco.blocks.len() < 2 { println!("No blocks to tamper with."); }
+                else {
+                    eco.blocks[1].agreement.splits[0].percentage = 99.9;
+                    println!("First split Edited  to 99.9%.");
+                    println!("D1 valid now? {} (false = tampered block)", eco.is_valid());
+                }
+            }
+            "0" => { println!("Thank you for using SignedOff."); break; }
+            _ => println!("pick a number from the menu."),
+        }
+    }
+}
