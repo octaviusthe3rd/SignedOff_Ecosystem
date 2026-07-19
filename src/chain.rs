@@ -1,13 +1,4 @@
-// ============================================================================
-// chain.rs: the ECOSYSTEM wiring the four layers together.
-//   D1 Agreement Ledger  (seals sessions by Proof-of-Signature)
-//   D2 Distribution Ledger (handoffs to distributors/PROs)
-//   D3 Root Layer        (snapshot of the whole ecosyetm. Includes D4's tip: the interlock)
-//   D4 Pedal Chain        (the anchor. records EVERY move, in order)
-//
-// D4 clicks a notch on every movement of any layer, and the D3 snapshot folds in 
-// D4's current tip, then D4 records the snapshot back
-// ============================================================================
+// chain.rs: the ecosystem — D1, D2, D3, D4 wired together
 
 use crate::block::Block;
 use crate::session::Session;
@@ -15,11 +6,19 @@ use crate::root_layer::RootLayer;
 use crate::pedal_chain::{PedalChain, EventKind};
 use crate::distribution::DistributionLedger;
 
+#[derive(Clone, Debug)]
+pub struct TamperReport {
+    pub layer: String,    // D1 / D3 / D4 / INTERLOCK
+    pub index: usize,
+    pub entry_id: String,
+    pub reason: String,
+}
+
 pub struct Chain {
-    pub blocks: Vec<Block>,           // D1
-    pub distribution: DistributionLedger, // D2
-    pub root_layer: RootLayer,        // D3
-    pub pedal_chain: PedalChain,      // D4
+    pub blocks: Vec<Block>,
+    pub distribution: DistributionLedger,
+    pub root_layer: RootLayer,
+    pub pedal_chain: PedalChain,
 }
 
 impl Chain {
@@ -27,11 +26,12 @@ impl Chain {
         use crate::agreement::{Agreement, Track, Provenance};
         let genesis_agreement = Agreement {
             track: Track { track_id: "GENESIS".into(), title: "GENESIS".into(),
-                master_file_hash: "0".into(), uploaded_at: 0 },
+                           master_file_hash: "0".into(), uploaded_at: 0 },
             provenance: Provenance { created_by: vec![], place: "".into(), created_at: 0 },
             splits: vec![], required_signers: vec![], signatures: vec![],
         };
-        let genesis = Block::new(genesis_agreement, "0".into(), 0);
+        let mut genesis = Block::draft(genesis_agreement, "0".into(), 0);
+        genesis.seal_with_pedal("0".into());
         Chain {
             blocks: vec![genesis],
             distribution: DistributionLedger::new(),
@@ -44,79 +44,144 @@ impl Chain {
         self.blocks.last().unwrap()
     }
 
-    // Seal a session on D1, then D4 records the seal event.
+    // draft → D4 witnesses entry_id → seal with pedal_ref → auto-snapshot
     pub fn seal(&mut self, session: &Session, timestamp: u64) -> Result<(), String> {
         if !session.ready_to_seal() {
             return Err("Cannot seal: session still in Escrow. Not all parties have signed.".into());
         }
         let previous_hash = self.latest().hash.clone();
-        let mut block = Block::new(session.agreement.clone(), previous_hash, timestamp);
-
-        // D4 records the seal (references the whole D1 block as one unit).
+        let mut block = Block::draft(session.agreement.clone(), previous_hash, timestamp);
         let pedal_hash = self.pedal_chain.record(
-            EventKind::Seal, &block.hash, &block.entry_id, timestamp);
-
-        // interlock the other way: D1 block remembers its pedal event.
-        block.pedal_ref = pedal_hash;
+            EventKind::Seal, &block.entry_id, &block.agreement.track.title, timestamp);
+        block.seal_with_pedal(pedal_hash);
         self.blocks.push(block);
-
-        // snapshot as the layers moved, so D3/D4 advance automatically.
         self.auto_snapshot(timestamp);
         Ok(())
     }
 
-    // Anchor a REJECTED signature attempt on D4 for permanent fraud trace.
     pub fn record_rejected_signature(&mut self, who: &str, reason: &str, timestamp: u64) {
         self.pedal_chain.record(
             EventKind::RejectedSignature, "n/a", &format!("{who}: {reason}"), timestamp);
     }
 
-    // Take a D3 snapshot folding in D4's tip, then D4 records it.
-    // Called automatically whenever the gears turn (after seal / handoff).
+    // D3 folds (d1|d2|d4 tips), then D4 records D3's new root
     fn auto_snapshot(&mut self, timestamp: u64) {
         let d4_tip = self.pedal_chain.tip_hash();
         let d1_tip = self.latest().hash.clone();
         let d2_tip = self.distribution.blocks.last()
             .map(|b| b.hash.clone()).unwrap_or_else(|| "none".into());
-        let combined = format!("{}|{}|{}", d1_tip, d2_tip, d4_tip);
-        self.root_layer.push(&combined);
+        let snapshot = format!("{}|{}|{}", d1_tip, d2_tip, d4_tip);
+        self.root_layer.push(&snapshot);
         let d3_root = self.root_layer.root.clone();
         self.pedal_chain.record(EventKind::Snapshot, &d3_root, "d3-snapshot", timestamp);
     }
 
-    // Hand the latest sealed agreement to a distributor on D2,
-    // then D4 records the handoff event.
     pub fn distribute(&mut self, distributor: &str, timestamp: u64) -> Result<(), String> {
         if self.blocks.len() < 2 {
             return Err("Nothing sealed to distribute.".into());
         }
         let d1_block = self.latest().clone();
         let d2_hash = self.distribution.handoff(&d1_block, distributor, timestamp);
-        self.pedal_chain.record(
-            EventKind::Handoff, &d2_hash, distributor, timestamp);
-        
+        self.pedal_chain.record(EventKind::Handoff, &d2_hash, distributor, timestamp);
         self.auto_snapshot(timestamp);
         Ok(())
     }
 
-    pub fn is_valid(&self) -> bool {
+    pub fn audit_d1(&self) -> Vec<TamperReport> {
+        let mut reports = vec![];
         for i in 1..self.blocks.len() {
             let c = &self.blocks[i];
             let p = &self.blocks[i - 1];
             let recomputed = Block::calculate_hash(
-                &c.entry_id, c.timestamp, &c.agreement, &c.previous_hash);
-            if c.hash != recomputed { return false; }
-            if c.previous_hash != p.hash { return false; }
+                &c.entry_id, c.timestamp, &c.agreement, &c.previous_hash, &c.pedal_ref);
+            if c.hash != recomputed {
+                reports.push(TamperReport {
+                    layer: "D1".into(), index: i, entry_id: c.entry_id.clone(),
+                    reason: format!("contents altered after sealing (expected {}..., found {}...)",
+                        &recomputed[..12], &c.hash[..12]),
+                });
+            }
+            if c.previous_hash != p.hash {
+                reports.push(TamperReport {
+                    layer: "D1".into(), index: i, entry_id: c.entry_id.clone(),
+                    reason: "broken link to the previous block".into(),
+                });
+            }
         }
-        true
+        reports
     }
 
-    // The interlock check, every sealed D1 block has a pedal block pointing back.
-    pub fn interlock_valid(&self) -> bool {
-        for d1 in self.blocks.iter().skip(1) {
-            let matched = self.pedal_chain.blocks.iter().any(|pb| pb.hash == d1.pedal_ref);
-            if !matched { return false; }
+    // interlock: D1→D4 witness, D3 replay, D3↔D4 both directions, notch count
+    pub fn audit_interlock(&self) -> Vec<TamperReport> {
+        let mut reports = vec![];
+
+        for (i, d1) in self.blocks.iter().enumerate().skip(1) {
+            let witnessed = self.pedal_chain.blocks.iter().any(|pb| {
+                pb.hash == d1.pedal_ref
+                    && pb.kind == EventKind::Seal
+                    && pb.ref_hash == d1.entry_id
+            });
+            if !witnessed {
+                reports.push(TamperReport {
+                    layer: "INTERLOCK".into(), index: i, entry_id: d1.entry_id.clone(),
+                    reason: "no D4 pedal event witnesses this seal".into(),
+                });
+            }
         }
-        true
+
+        if !self.root_layer.verify_history() {
+            reports.push(TamperReport {
+                layer: "D3".into(), index: 0, entry_id: "-".into(),
+                reason: "root does not replay from its recorded history".into(),
+            });
+        }
+
+        let roots = self.root_layer.replay_roots();
+        let mut k = 0usize;
+        for i in 1..self.pedal_chain.blocks.len() {
+            let pb = &self.pedal_chain.blocks[i];
+            if pb.kind != EventKind::Snapshot { continue; }
+            let (Some(input), Some(root)) = (self.root_layer.inputs.get(k), roots.get(k)) else {
+                reports.push(TamperReport {
+                    layer: "INTERLOCK".into(), index: i, entry_id: "-".into(),
+                    reason: "D4 records a snapshot D3 has no record of".into(),
+                });
+                k += 1;
+                continue;
+            };
+            if &pb.ref_hash != root {
+                reports.push(TamperReport {
+                    layer: "INTERLOCK".into(), index: i, entry_id: "-".into(),
+                    reason: "D4's snapshot event does not match D3's root at that moment".into(),
+                });
+            }
+            let d4_tip_at_snapshot = input.split('|').nth(2).unwrap_or("");
+            if d4_tip_at_snapshot != self.pedal_chain.blocks[i - 1].hash {
+                reports.push(TamperReport {
+                    layer: "INTERLOCK".into(), index: i, entry_id: "-".into(),
+                    reason: "D3's snapshot does not contain D4's true tip at that moment".into(),
+                });
+            }
+            k += 1;
+        }
+
+        if k != self.root_layer.inputs.len() {
+            reports.push(TamperReport {
+                layer: "INTERLOCK".into(), index: 0, entry_id: "-".into(),
+                reason: format!("D3 folded {} snapshots but D4 witnessed {}",
+                    self.root_layer.inputs.len(), k),
+            });
+        }
+        reports
     }
+
+    pub fn audit(&self) -> Vec<TamperReport> {
+        let mut reports = self.audit_d1();
+        reports.extend(self.pedal_chain.audit());
+        reports.extend(self.audit_interlock());
+        reports
+    }
+
+    pub fn is_valid(&self) -> bool { self.audit_d1().is_empty() }
+    pub fn interlock_valid(&self) -> bool { self.audit_interlock().is_empty() }
 }

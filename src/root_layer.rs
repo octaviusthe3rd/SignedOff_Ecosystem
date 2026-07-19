@@ -1,55 +1,56 @@
-// ============================================================================
-// root_layer.rs: D3, the ROOT
-//
-// CHAIN OF THE BICYCLE:
-//   Each time D1 seals a new block, it PUSHES that block's hash onto D3.
-//   D3 folds it into a single rolling root:  
-//      - root = SHA256(old_root + hash)
-//   The root is a fingerprint of the ENTIRE history of D1.
-//      - One pedal block = one notch on the gear (root advances).
-//
-// AUTONOMY: D3 advances on the event of a seal.
-//
-// EXTERNAL CHECKPOINT: We can freeze the current root as a "published"checkpoint. 
-// Once published, D3 can not rewind past it as a copy is already distibuted.
-// Verifying against the ledger is BINARY. 
-// The history will either still fold to the published root, or it does not.
-// ============================================================================
+// root_layer.rs: D3 — rolling root, replayable from stored inputs
 
 use sha2::{Digest, Sha256};
 
+pub const D3_ORIGIN: &str = "D3_ORIGIN";
+
 pub struct RootLayer {
-    pub root: String,                 // the current rolling root
-    pub notches: u64,                 // how many pushes folded in
-    pub checkpoints: Vec<Checkpoint>, // externally "published" roots
+    pub root: String,
+    pub notches: u64,
+    pub inputs: Vec<String>,          // kept so history replays from origin
+    pub checkpoints: Vec<Checkpoint>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Checkpoint {
-    pub root: String,   // the root at the moment it was published
-    pub notches: u64,   // history length at that moment
+    pub root: String,
+    pub notches: u64,
     pub published_at: u64,
+}
+
+fn fold(root: &str, input: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(format!("{}{}", root, input).as_bytes());
+    hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect()
 }
 
 impl RootLayer {
     pub fn new() -> RootLayer {
         RootLayer {
-            root: "D3_ORIGIN".into(), // the root's genesis block
+            root: D3_ORIGIN.into(),
             notches: 0,
+            inputs: vec![],
             checkpoints: vec![],
         }
     }
 
-    // THE PUSH. Called automatically every time D1 seals a block.
-    // Folds the incoming block hash into the rolling root.
-    pub fn push(&mut self, block_hash: &str) {
-        let mut hasher = Sha256::new();
-        hasher.update(format!("{}{}", self.root, block_hash).as_bytes());
-        self.root = hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect();
+    pub fn push(&mut self, snapshot: &str) {
+        self.root = fold(&self.root, snapshot);
+        self.inputs.push(snapshot.to_string());
         self.notches += 1;
     }
 
-    // Freeze the current root as a published checkpoint.
+    // intermediate roots in order — used to verify D4's Snapshot events
+    pub fn replay_roots(&self) -> Vec<String> {
+        let mut root = String::from(D3_ORIGIN);
+        let mut out = Vec::with_capacity(self.inputs.len());
+        for input in &self.inputs {
+            root = fold(&root, input);
+            out.push(root.clone());
+        }
+        out
+    }
+
     pub fn publish_checkpoint(&mut self, at: u64) {
         self.checkpoints.push(Checkpoint {
             root: self.root.clone(),
@@ -58,27 +59,17 @@ impl RootLayer {
         });
     }
 
-    // BINARY verification: A list of hashs from D1 block are folded with the origin.
-    // If the result matches D3's current root. No tampering detected.
-    pub fn verify_history(&self, block_hashes: &[String]) -> bool {
-        let mut root = String::from("D3_ORIGIN");
-        for h in block_hashes {
-            let mut hasher = Sha256::new();
-            hasher.update(format!("{}{}", root, h).as_bytes());
-            root = hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect();
-        }
-        root == self.root
+    // re-fold from origin; if it doesn't land on current root, history was rewritten
+    pub fn verify_history(&self) -> bool {
+        self.replay_roots().last().map(|r| r == &self.root)
+            .unwrap_or(self.root == D3_ORIGIN)
     }
 
-    // Verify if the same history still folds to a PUBLISHED checkpoint
-    // D3 itself didn't rewind past what the outside world already saw.
-    pub fn verify_against_checkpoint(&self, cp: &Checkpoint, block_hashes: &[String]) -> bool {
-        let mut root = String::from("D3_ORIGIN");
-        for h in block_hashes.iter().take(cp.notches as usize) {
-            let mut hasher = Sha256::new();
-            hasher.update(format!("{}{}", root, h).as_bytes());
-            root = hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect();
+    pub fn verify_against_checkpoint(&self, cp: &Checkpoint) -> bool {
+        let roots = self.replay_roots();
+        match roots.get(cp.notches.saturating_sub(1) as usize) {
+            Some(r) => r == &cp.root,
+            None => cp.notches == 0 && cp.root == D3_ORIGIN,
         }
-        root == cp.root
     }
 }

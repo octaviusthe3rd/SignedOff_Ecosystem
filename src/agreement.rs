@@ -1,66 +1,55 @@
-// ============================================================================
-// agreement.rs: what a track, a split, a signature, and a full agreement are made of.
-// ============================================================================
-
-// master_file_hash is the SHA256 of the master upload
-// The chain does not store the file, it stores the fingerprint of it.
+// agreement.rs: data shapes — track, provenance, splits, signatures, agreement
 
 #[derive(Clone, Debug)]
 pub struct Track {
-    pub track_id: String,  
-    pub title: String,           // "Wow, what a good song"
+    pub track_id: String,
+    pub title: String,
     pub master_file_hash: String, // SHA256 of the actual master upload
     pub uploaded_at: u64,
 }
 
-// Provenance meaning Who made it, when, where
 #[derive(Clone, Debug)]
 pub struct Provenance {
-    pub created_by: Vec<String>, 
+    pub created_by: Vec<String>,
     pub place: String,
     pub created_at: u64,
 }
 
-// One collaborator's share of the track.
 #[derive(Clone, Debug)]
 pub struct SplitShare {
-    pub owner: String,
+    pub owner: String,       // pubkey hex — identity, not a name
+    pub name: String,        // display label
     pub percentage: f64,
     pub rights_type: String, // "master", "publishing", "mechanical"
 }
 
-// One collaborator's signature. 
-// `confirmed` is a placeholder for a real cryptographic signature (ed25519)
+// a real ed25519 signature over the canonical agreement
 #[derive(Clone, Debug)]
 pub struct Signature {
-    pub signer: String,
-    pub confirmed: bool,
+    pub signer: String,   // pubkey hex
+    pub sig_hex: String,  // 64-byte ed25519 sig, hex-encoded
     pub signed_at: u64,
 }
 
-// The full agreement
 #[derive(Clone, Debug)]
 pub struct Agreement {
     pub track: Track,
     pub provenance: Provenance,
     pub splits: Vec<SplitShare>,
-    pub required_signers: Vec<String>,
+    pub required_signers: Vec<String>, // pubkey hex strings
     pub signatures: Vec<Signature>,
 }
 
 impl Agreement {
-    // PROOF OF SIGNATURE
-    // true only if every required signer is confirmed
+    // true only if every required pubkey has a valid sig present
     pub fn all_signatures_present(&self) -> bool {
         for required in &self.required_signers {
-            let signed = self
-                .signatures
-                .iter()
-                .any(|s| &s.signer == required && s.confirmed);
+            let signed = self.signatures.iter().any(|s| &s.signer == required);
             if !signed {
                 return false;
             }
         }
+        // no extra signers
         for sig in &self.signatures {
             if !self.required_signers.contains(&sig.signer) {
                 return false;
@@ -69,7 +58,7 @@ impl Agreement {
         true
     }
 
-    // Canonical string for a stable hash 
+    // deterministic serialization for stable hashing
     pub fn canonical(&self) -> String {
         let mut out = String::new();
         out.push_str(&format!(
@@ -84,8 +73,8 @@ impl Agreement {
         ));
         for split in &self.splits {
             out.push_str(&format!(
-                "split:{}={}%[{}]|",
-                split.owner, split.percentage, split.rights_type
+                "split:{}({})={}%[{}]|",
+                split.owner, split.name, split.percentage, split.rights_type
             ));
         }
         for signer in &self.required_signers {
@@ -94,7 +83,7 @@ impl Agreement {
         for sig in &self.signatures {
             out.push_str(&format!(
                 "sig:{}@{}={}|",
-                sig.signer, sig.signed_at, sig.confirmed
+                sig.signer, sig.signed_at, sig.sig_hex
             ));
         }
         out

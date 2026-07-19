@@ -1,8 +1,4 @@
-// ============================================================================
-// distribution.rs: D2, the DISTRIBUTION LEDGER.
-// Each block is an agreement handed to a distributor/PRO. 
-// References the D1 session it came from, plus who received it. 
-// ============================================================================
+// distribution.rs: D2 — handoffs to distributors/PROs
 
 use crate::block::Block as D1Block;
 use sha2::{Digest, Sha256};
@@ -10,8 +6,8 @@ use sha2::{Digest, Sha256};
 #[derive(Clone, Debug)]
 pub struct DistributionBlock {
     pub index: u64,
-    pub d1_session_hash: String, // the sealed agreement being distributed
-    pub distributor: String,     // who received it (PRO / distributor name)
+    pub d1_session_hash: String,
+    pub distributor: String,
     pub timestamp: u64,
     pub previous_hash: String,
     pub hash: String,
@@ -41,7 +37,6 @@ impl DistributionLedger {
         self.blocks.last().map(|b| b.hash.clone()).unwrap_or_else(|| "D2_ORIGIN".into())
     }
 
-    // Hand a sealed D1 agreement to a distributor. Returns the new block hash.
     pub fn handoff(&mut self, d1_block: &D1Block, distributor: &str, timestamp: u64) -> String {
         let index = self.blocks.len() as u64;
         let previous_hash = self.tip();

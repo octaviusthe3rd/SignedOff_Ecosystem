@@ -1,6 +1,4 @@
-// ============================================================================
-// main.rs: INTERACTIVE CONSOLE for the SignedOff ecosystem.
-//// ============================================================================
+// main.rs: interactive console for the SignedOff ecosystem
 
 mod agreement;
 mod session;
@@ -9,11 +7,14 @@ mod chain;
 mod root_layer;
 mod pedal_chain;
 mod distribution;
+mod keys;
 
 use agreement::{Agreement, Track, Provenance, SplitShare, Signature};
 use session::Session;
 use chain::Chain;
+use keys::KeyPair;
 use std::io::{self, Write};
+use std::collections::HashMap;
 
 fn ask(prompt: &str) -> String {
     print!("{prompt}");
@@ -21,6 +22,10 @@ fn ask(prompt: &str) -> String {
     let mut s = String::new();
     io::stdin().read_line(&mut s).unwrap();
     s.trim().to_string()
+}
+
+fn short(h: &str) -> &str {
+    &h[..h.len().min(12)]
 }
 
 fn now(counter: &mut u64) -> u64 {
@@ -32,10 +37,11 @@ fn main() {
     let mut eco = Chain::new();
     let mut clock: u64 = 0;
     let mut pending: Option<Session> = None;
+    let mut wallet: HashMap<String, KeyPair> = HashMap::new(); // pubkey_hex -> keypair
 
     println!(" SignedOff Ecosystem Console");
     println!("=========================================");
-    println!("D1: agreement ledger · D2: distribution ledger· D3: root · D4 anchor");
+    println!("D1: agreement ledger · D2: distribution ledger · D3: root · D4: anchor");
 
     loop {
         println!("\n--- menu ---");
@@ -44,6 +50,7 @@ fn main() {
         println!(" 3) Distribute");
         println!(" 4) View state of ecosystem");
         println!(" 5) Tamper test");
+        println!(" 6) Show my keys");
         println!(" 0) Quit");
         let choice = ask("> ");
 
@@ -56,10 +63,19 @@ fn main() {
                 let (mut splits, mut required, mut creators) = (vec![], vec![], vec![]);
                 for i in 0..n {
                     let name = ask(&format!("  collaborator {} name: ", i + 1));
+                    let kp = KeyPair::generate(&name);
+                    let pubkey = kp.pubkey_hex();
+                    println!("    key generated: {}...{}", &pubkey[..8], &pubkey[56..]);
+                    wallet.insert(pubkey.clone(), kp);
                     let pct: f64 = ask("  their split %: ").parse().unwrap_or(0.0);
                     let rights = ask("  rights type (master/publishing/mechanical): ");
-                    splits.push(SplitShare { owner: name.clone(), percentage: pct, rights_type: rights });
-                    required.push(name.clone());
+                    splits.push(SplitShare {
+                        owner: pubkey.clone(),
+                        name: name.clone(),
+                        percentage: pct,
+                        rights_type: rights,
+                    });
+                    required.push(pubkey);
                     creators.push(name);
                 }
                 let ts = now(&mut clock);
@@ -69,30 +85,49 @@ fn main() {
                     splits, required_signers: required, signatures: vec![],
                 };
                 pending = Some(Session::open(agreement));
-                println!("Session opened. Status: ESCROW. Sign with each required party.");
+                println!("Session opened. Status: ESCROW.");
             }
             "2" => {
                 match pending.as_mut() {
-                    None => println!("No open session. Please create session."),
+                    None => println!("No open session."),
                     Some(sess) => {
-                        let name = ask("Sign as (party name): ");
+                        // show who still needs to sign
+                        println!("Required signers:");
+                        for pk in &sess.agreement.required_signers {
+                            let name = sess.agreement.splits.iter()
+                                .find(|s| &s.owner == pk)
+                                .map(|s| s.name.as_str()).unwrap_or("?");
+                            let done = sess.agreement.signatures.iter().any(|s| &s.signer == pk);
+                            println!("  {} ({}) {}", name, short(pk), if done { "✓" } else { "·" });
+                        }
+                        let name = ask("Sign as (name): ");
+                        // find the keypair by name
+                        let kp = wallet.values().find(|k| k.name == name);
+                        let Some(kp) = kp else {
+                            println!("No key found for '{name}'.");
+                            continue;
+                        };
                         let ts = now(&mut clock);
-                        match sess.try_sign(Signature { signer: name.clone(), confirmed: true, signed_at: ts }) {
+                        let message = sess.agreement.canonical();
+                        let sig_hex = kp.sign(message.as_bytes());
+                        let signature = Signature {
+                            signer: kp.pubkey_hex(),
+                            sig_hex,
+                            signed_at: ts,
+                        };
+                        match sess.try_sign(signature) {
                             Ok(true) => {
-                                // escrow complete. AUTO-SEAL
                                 let sess_done = pending.take().unwrap();
                                 let ts2 = now(&mut clock);
                                 match eco.seal(&sess_done, ts2) {
-                                    Ok(_) => println!("Signed by{name}. Escrow complete."),
+                                    Ok(_) => println!("Signed by {name}. Escrow complete. Block sealed."),
                                     Err(e) => { println!("seal error: {e}"); pending = Some(sess_done); }
                                 }
                             }
-                            Ok(false) => println!("Signed by {name}. Waiting on other required parties."),
+                            Ok(false) => println!("Signed by {name}. Waiting on others."),
                             Err(reason) => {
-                                // REJECTED signature anchors as a fraud trace on D4
                                 println!("REJECTED: {reason}");
                                 eco.record_rejected_signature(&name, &reason, ts);
-                                println!("(rejected signature attempt)");
                             }
                         }
                     }
@@ -107,37 +142,63 @@ fn main() {
                 }
             }
             "4" => {
-                println!("\n---= ECOSYSTEM STATE ----");
+                println!("\n---- ECOSYSTEM STATE ----");
                 println!("D1 sealed agreements: {}", eco.blocks.len() - 1);
                 for b in eco.blocks.iter().skip(1) {
-                    println!("   • {} | {} | master {} | hash {}...",
+                    println!("   - {} | {} | master {} | hash {}...",
                         b.agreement.track.title,
-                        b.agreement.splits.iter().map(|s| format!("{}={}%", s.owner, s.percentage)).collect::<Vec<_>>().join(" "),
-                        b.agreement.track.master_file_hash, &b.hash[..12]);
+                        b.agreement.splits.iter()
+                            .map(|s| format!("{}={}%", s.name, s.percentage))
+                            .collect::<Vec<_>>().join(" "),
+                        b.agreement.track.master_file_hash, short(&b.hash));
                 }
                 println!("D2 handoffs: {}", eco.distribution.blocks.len());
                 for d in &eco.distribution.blocks {
-                    println!("   • -> {} | hash {}...", d.distributor, &d.hash[..12]);
+                    println!("   - -> {} | hash {}...", d.distributor, short(&d.hash));
                 }
-                println!("D3 root: {}...", &eco.root_layer.root[..16]);
-                println!("D4 ANCHOR: every move in order ({} blocks):", eco.pedal_chain.blocks.len());
+                println!("D3 root: {}... ({} notches)", short(&eco.root_layer.root), eco.root_layer.notches);
+                println!("D4 anchor ({} blocks):", eco.pedal_chain.blocks.len());
                 for pb in eco.pedal_chain.blocks.iter().skip(1) {
-                    println!("   [{}] {:?}  {}  hash {}...", pb.index, pb.kind, pb.detail, &pb.hash[..12]);
+                    println!("   [{}] {:?}  {}  hash {}...", pb.index, pb.kind, pb.detail, short(&pb.hash));
                 }
-                println!("D1 valid? {} | D4 valid? {} | Interlocked? {}",
-                    eco.is_valid(), eco.pedal_chain.is_valid(), eco.interlock_valid());
-                println!("===========================");
+                let reports = eco.audit();
+                if reports.is_empty() {
+                    println!("\nAUDIT: clean.");
+                } else {
+                    println!("\nAUDIT: {} problem(s):", reports.len());
+                    for r in &reports {
+                        println!("   ! [{}] block {} -> {}", r.layer, r.index, r.reason);
+                    }
+                }
+                println!("=========================");
             }
             "5" => {
-                if eco.blocks.len() < 2 { println!("No blocks to tamper with."); }
+                if eco.blocks.len() < 2 { println!("Nothing sealed yet."); }
                 else {
-                    eco.blocks[1].agreement.splits[0].percentage = 99.9;
-                    println!("First split Edited  to 99.9%.");
-                    println!("D1 valid now? {} (false = tampered block)", eco.is_valid());
+                    println!(" a) alter a split %");
+                    println!(" b) forge pedal_ref");
+                    println!(" c) forge D3 root");
+                    match ask("> ").as_str() {
+                        "a" => { eco.blocks[1].agreement.splits[0].percentage = 99.9; println!("done."); }
+                        "b" => { eco.blocks[1].pedal_ref = "forged".into(); println!("done."); }
+                        "c" => { eco.root_layer.root = "forged_root".into(); println!("done."); }
+                        _ => { println!("nothing done."); continue; }
+                    }
+                    let reports = eco.audit();
+                    println!("AUDIT: {} problem(s)", reports.len());
+                    for r in &reports {
+                        println!("   ! [{}] block {} -> {}", r.layer, r.index, r.reason);
+                    }
+                }
+            }
+            "6" => {
+                if wallet.is_empty() { println!("No keys generated yet."); }
+                for (pk, kp) in &wallet {
+                    println!("  {} -> {}...{}", kp.name, &pk[..8], &pk[56..]);
                 }
             }
             "0" => { println!("Thank you for using SignedOff."); break; }
-            _ => println!("pick a number from the menu."),
+            _ => println!("pick a number."),
         }
     }
 }

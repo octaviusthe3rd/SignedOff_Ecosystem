@@ -1,19 +1,13 @@
-// ============================================================================
-// session.rs: The ESCROW LIFECYCLE.
-// A session is a LIVE agreement being built up. 
-// Signatures arrive over time.
-// It goes: Open -> Escrow -> Signed. 
-// Only a Signed session may be sealed onto the chain. 
-// This is where escrow lives.
-// ============================================================================
+// session.rs: escrow lifecycle — Open → Escrow → Signed
 
 use crate::agreement::{Agreement, Signature};
+use crate::keys;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionStatus {
-    Open,   // created, collecting details
-    Escrow, // saved, waiting for signatures
-    Signed, // each required party has signed
+    Open,
+    Escrow,
+    Signed,
 }
 
 pub struct Session {
@@ -22,7 +16,6 @@ pub struct Session {
 }
 
 impl Session {
-    // A new session starts in Escrow the moment it's saved with its terms.
     pub fn open(agreement: Agreement) -> Session {
         Session {
             agreement,
@@ -30,29 +23,29 @@ impl Session {
         }
     }
 
-    // A party attempts to sign.
-    // Returns Ok(true)  = accepted, session now fully signed
-    //         Ok(false) = accepted, waiting on everyone
-    //         Err(..)   = REJECTED (not a required signer, or already signed)
+    // Ok(true) = last sig, escrow complete
+    // Ok(false) = accepted, still waiting
+    // Err(..) = rejected (not required, duplicate, or sig doesn't verify)
     pub fn try_sign(&mut self, signature: Signature) -> Result<bool, String> {
-        // must be a required signer
         if !self.agreement.required_signers.contains(&signature.signer) {
-            return Err(format!("'{}' is not a required signer on this session.", signature.signer));
+            return Err("not a required signer on this session.".into());
         }
-        // can't sign twice
         if self.agreement.signatures.iter().any(|s| s.signer == signature.signer) {
-            return Err(format!("'{}' has already signed.", signature.signer));
+            return Err("this key has already signed.".into());
         }
-        // to be implemented: verify the cryptographic signature against the signer's public key
+        // verify the ed25519 sig against the canonical agreement
+        let message = self.agreement.canonical();
+        if !keys::verify(&signature.signer, message.as_bytes(), &signature.sig_hex) {
+            return Err("signature does not verify against this key.".into());
+        }
         self.agreement.signatures.push(signature);
         if self.agreement.all_signatures_present() {
             self.status = SessionStatus::Signed;
-            return Ok(true); // escrow complete
+            return Ok(true);
         }
         Ok(false)
     }
 
-    // Only a fully Signed session is allowed to leave escrow for the chain.
     pub fn ready_to_seal(&self) -> bool {
         self.status == SessionStatus::Signed
     }
