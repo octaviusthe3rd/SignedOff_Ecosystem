@@ -81,6 +81,14 @@ impl Chain {
             return Err("Nothing sealed to distribute.".into());
         }
         let d1_block = self.latest().clone();
+        // guard: don't hand off the same sealed block twice with nothing new sealed between
+        if let Some(last) = self.distribution.blocks.last() {
+            if last.d1_session_hash == d1_block.hash {
+                return Err(format!(
+                    "'{}' was already handed to {} — seal something new before distributing again.",
+                    d1_block.agreement.track.title, last.distributor));
+            }
+        }
         let d2_hash = self.distribution.handoff(&d1_block, distributor, timestamp);
         self.pedal_chain.record(EventKind::Handoff, &d2_hash, distributor, timestamp);
         self.auto_snapshot(timestamp);

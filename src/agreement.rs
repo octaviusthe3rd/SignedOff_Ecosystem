@@ -89,3 +89,22 @@ impl Agreement {
         out
     }
 }
+
+    // reject a collaborator with no name, a non-positive split, or no rights type
+ pub fn validate_splits(splits: &[SplitShare]) -> Result<(), String> {
+    if splits.is_empty() {
+        return Err("at least one collaborator is required".into());
+    }
+    for s in splits {
+        if s.name.trim().is_empty() {
+            return Err("every collaborator needs a name".into());
+        }
+        if s.percentage <= 0.0 {
+            return Err(format!("{} has a {}% split — every collaborator needs a positive split", s.name, s.percentage));
+        }
+        if s.rights_type.trim().is_empty() {
+            return Err(format!("{} has no rights type — specify master, publishing, or mechanical", s.name));
+        }
+    }
+    Ok(())
+}

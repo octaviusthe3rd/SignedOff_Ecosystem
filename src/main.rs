@@ -1,18 +1,9 @@
 // main.rs: interactive console for the SignedOff ecosystem
 
-mod agreement;
-mod session;
-mod block;
-mod chain;
-mod root_layer;
-mod pedal_chain;
-mod distribution;
-mod keys;
-
-use agreement::{Agreement, Track, Provenance, SplitShare, Signature};
-use session::Session;
-use chain::Chain;
-use keys::KeyPair;
+use signedoff_chain::agreement::{Agreement, Track, Provenance, SplitShare, Signature, validate_splits};
+use signedoff_chain::keys::{KeyPair, load_wallet, save_wallet, WALLET_PATH};
+use signedoff_chain::session::Session;
+use signedoff_chain::chain::Chain;
 use std::io::{self, Write};
 use std::collections::HashMap;
 
@@ -37,11 +28,12 @@ fn main() {
     let mut eco = Chain::new();
     let mut clock: u64 = 0;
     let mut pending: Option<Session> = None;
-    let mut wallet: HashMap<String, KeyPair> = HashMap::new(); // pubkey_hex -> keypair
+    let mut wallet: HashMap<String, KeyPair> = load_wallet(WALLET_PATH);
 
     println!(" SignedOff Ecosystem Console");
     println!("=========================================");
     println!("D1: agreement ledger · D2: distribution ledger · D3: root · D4: anchor");
+    println!("Loaded {} key(s) from disk.", wallet.len());
 
     loop {
         println!("\n--- menu ---");
@@ -55,18 +47,16 @@ fn main() {
         let choice = ask("> ");
 
         match choice.as_str() {
-            "1" => {
+                        "1" => {
                 let title = ask("Track title: ");
                 let master = ask("Master file hash (type anything): ");
                 let place  = ask("Location (e.g. Kigali, RW): ");
                 let n: usize = ask("How many collaborators? ").parse().unwrap_or(0);
-                let (mut splits, mut required, mut creators) = (vec![], vec![], vec![]);
+                let (mut splits, mut required, mut creators, mut new_keys) = (vec![], vec![], vec![], vec![]);
                 for i in 0..n {
                     let name = ask(&format!("  collaborator {} name: ", i + 1));
                     let kp = KeyPair::generate(&name);
                     let pubkey = kp.pubkey_hex();
-                    println!("    key generated: {}...{}", &pubkey[..8], &pubkey[56..]);
-                    wallet.insert(pubkey.clone(), kp);
                     let pct: f64 = ask("  their split %: ").parse().unwrap_or(0.0);
                     let rights = ask("  rights type (master/publishing/mechanical): ");
                     splits.push(SplitShare {
@@ -75,17 +65,28 @@ fn main() {
                         percentage: pct,
                         rights_type: rights,
                     });
-                    required.push(pubkey);
+                    required.push(pubkey.clone());
                     creators.push(name);
+                    new_keys.push((pubkey, kp));
                 }
-                let ts = now(&mut clock);
-                let agreement = Agreement {
-                    track: Track { track_id: format!("trk_{ts}"), title, master_file_hash: master, uploaded_at: ts },
-                    provenance: Provenance { created_by: creators, place, created_at: ts },
-                    splits, required_signers: required, signatures: vec![],
-                };
-                pending = Some(Session::open(agreement));
-                println!("Session opened. Status: ESCROW.");
+                match validate_splits(&splits) {
+                    Err(e) => println!("Invalid session: {e}. Nothing created."),
+                    Ok(()) => {
+                        for (pubkey, kp) in new_keys {
+                            println!("    key generated for {}: {}...{}", kp.name, &pubkey[..8], &pubkey[56..]);
+                            wallet.insert(pubkey, kp);
+                        }
+                        let _ = save_wallet(&wallet, WALLET_PATH);
+                        let ts = now(&mut clock);
+                        let agreement = Agreement {
+                            track: Track { track_id: format!("trk_{ts}"), title, master_file_hash: master, uploaded_at: ts },
+                            provenance: Provenance { created_by: creators, place, created_at: ts },
+                            splits, required_signers: required, signatures: vec![],
+                        };
+                        pending = Some(Session::open(agreement));
+                        println!("Session opened. Status: ESCROW.");
+                    }
+                }
             }
             "2" => {
                 match pending.as_mut() {

@@ -1,0 +1,16 @@
+.signedoff_wallet
+
+# rust build output
+target/
+
+# python env + cache (the venv you made for docx)
+venv/
+__pycache__/
+*.pyc
+tests/
+
+# editor + os junk
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db

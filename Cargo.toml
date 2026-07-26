@@ -2,9 +2,12 @@
 name = "signedoff_chain"
 version = "0.1.0"
 edition = "2021"
+default-run = "signedoff_chain"
 
 [dependencies]
 sha2 = "=0.10.8"
 uuid = { version = "=1.8.0", features = ["v4"] }
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
