@@ -2,8 +2,9 @@
 
 use crate::block::Block as D1Block;
 use sha2::{Digest, Sha256};
+use serde::{Serialize, Deserialize};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DistributionBlock {
     pub index: u64,
     pub d1_session_hash: String,

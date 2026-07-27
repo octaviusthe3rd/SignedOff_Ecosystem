@@ -1,6 +1,7 @@
 // agreement.rs: data shapes — track, provenance, splits, signatures, agreement
+use serde::{Serialize, Deserialize};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Track {
     pub track_id: String,
     pub title: String,
@@ -8,14 +9,14 @@ pub struct Track {
     pub uploaded_at: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Provenance {
     pub created_by: Vec<String>,
     pub place: String,
     pub created_at: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SplitShare {
     pub owner: String,       // pubkey hex — identity, not a name
     pub name: String,        // display label
@@ -24,14 +25,14 @@ pub struct SplitShare {
 }
 
 // a real ed25519 signature over the canonical agreement
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Signature {
     pub signer: String,   // pubkey hex
     pub sig_hex: String,  // 64-byte ed25519 sig, hex-encoded
     pub signed_at: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Agreement {
     pub track: Track,
     pub provenance: Provenance,

@@ -3,8 +3,9 @@
 use crate::agreement::Agreement;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+use serde::{Serialize, Deserialize};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Block {
     pub entry_id: String,      // UUID — exists before any hash, D4 witnesses this
     pub timestamp: u64,

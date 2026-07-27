@@ -8,6 +8,8 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use serde::{Deserialize, Serialize};
+use signedoff_chain::chain::ChainSnapshot;
+use std::net::TcpStream;
 
 
 #[derive(Deserialize)]
@@ -24,6 +26,8 @@ struct Request {
     distributor: Option<String>,
     // tamper
     target: Option<String>,
+        // sync
+    peer: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -46,14 +50,16 @@ fn respond(ok: bool, msg: &str, data: Option<serde_json::Value>) -> String {
 }
 
 fn main() {
-    let addr = "127.0.0.1:9876";
-    let listener = TcpListener::bind(addr).expect("failed to bind");
+    let port = std::env::var("SIGNEDOFF_PORT").unwrap_or_else(|_| "9876".into());
+    let addr = format!("127.0.0.1:{port}");
+    let listener = TcpListener::bind(&addr).expect("failed to bind");
     println!("SignedOff node listening on {addr}");
 
     let mut eco = Chain::new();
     let mut clock: u64 = 0;
     let mut pending: Option<Session> = None;
-    let mut wallet: HashMap<String, KeyPair> = load_wallet(WALLET_PATH);
+    let wallet_path = std::env::var("SIGNEDOFF_WALLET").unwrap_or_else(|_| WALLET_PATH.into());
+    let mut wallet: HashMap<String, KeyPair> = load_wallet(&wallet_path);
     println!("Loaded {} key(s) from disk.", wallet.len());
 
     fn now(counter: &mut u64) -> u64 {
@@ -105,7 +111,7 @@ fn main() {
                             for (pubkey, kp) in new_keys {
                                 wallet.insert(pubkey, kp);
                             }
-                            let _ = save_wallet(&wallet, WALLET_PATH);
+                            let _ = save_wallet(&wallet, &wallet_path);
                             let ts = now(&mut clock);
                             let agreement = Agreement {
                                 track: Track {
@@ -251,6 +257,65 @@ fn main() {
                     }).collect();
                     respond(true, "wallet", Some(serde_json::json!({ "keys": keys })))
                 }
+
+                            "give_blocks" => {
+                let snap = eco.snapshot();
+                match serde_json::to_value(&snap) {
+                    Ok(v) => respond(true, "snapshot", Some(v)),
+                    Err(e) => respond(false, &format!("serialize error: {e}"), None),
+                }
+            }
+            "sync" => 'sync: {
+                let peer = req.peer.clone().unwrap_or_default();
+                if peer.is_empty() {
+                    break 'sync respond(false, "peer address required (host:port)", None);
+                }
+                let mut stream = match TcpStream::connect(&peer) {
+                    Ok(s) => s,
+                    Err(e) => break 'sync respond(false, &format!("could not reach peer {peer}: {e}"), None),
+                };
+                if let Err(e) = stream.write_all(b"{\"cmd\":\"give_blocks\"}\n") {
+                    break 'sync respond(false, &format!("write to peer failed: {e}"), None);
+                }
+                let mut buf = String::new();
+                let n = match std::io::BufRead::read_line(
+                    &mut std::io::BufReader::new(&stream), &mut buf) {
+                    Ok(n) => n,
+                    Err(e) => break 'sync respond(false, &format!("read from peer failed: {e}"), None),
+                };
+                if n == 0 { break 'sync respond(false, "peer closed without responding", None); }
+                let envelope: serde_json::Value = match serde_json::from_str(buf.trim()) {
+                    Ok(v) => v,
+                    Err(e) => break 'sync respond(false, &format!("peer sent bad json: {e}"), None),
+                };
+                if envelope.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                    break 'sync respond(false, "peer refused snapshot", None);
+                }
+                let data = match envelope.get("data").cloned() {
+                    Some(d) if !d.is_null() => d,
+                    _ => break 'sync respond(false, "peer snapshot had no data", None),
+                };
+                let snap: ChainSnapshot = match serde_json::from_value(data) {
+                    Ok(s) => s,
+                    Err(e) => break 'sync respond(false, &format!("malformed snapshot: {e}"), None),
+                };
+                let blocks_before = eco.blocks.len();
+                match eco.verify_and_adopt(snap) {
+                    Ok(()) => respond(true,
+                        &format!("adopted {} D1 block(s) from {peer}", eco.blocks.len().saturating_sub(1)),
+                        Some(serde_json::json!({
+                            "d1_blocks": eco.blocks.len().saturating_sub(1),
+                            "d3_root": eco.root_layer.root,
+                            "d3_notches": eco.root_layer.notches,
+                            "clean": eco.audit().is_empty(),
+                        }))),
+                    Err(e) => respond(false, &format!("REJECTED peer chain: {e}"),
+                        Some(serde_json::json!({
+                            "d3_root": eco.root_layer.root,
+                            "blocks_before": blocks_before.saturating_sub(1),
+                        }))),
+                }
+            }
                 _ => respond(false, &format!("unknown command: {}", req.cmd), None),
             };
 

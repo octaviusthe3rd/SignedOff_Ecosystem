@@ -1,8 +1,9 @@
 // pedal_chain.rs: D4 — the anchor. Records every move in order, chains to the last.
 
 use sha2::{Digest, Sha256};
+use serde::{Serialize, Deserialize};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum EventKind {
     Seal,
     Handoff,
@@ -10,7 +11,7 @@ pub enum EventKind {
     RejectedSignature,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PedalBlock {
     pub index: u64,
     pub kind: EventKind,

@@ -5,6 +5,8 @@ use crate::session::Session;
 use crate::root_layer::RootLayer;
 use crate::pedal_chain::{PedalChain, EventKind};
 use crate::distribution::DistributionLedger;
+use crate::keys;
+use serde::{Serialize, Deserialize};
 
 #[derive(Clone, Debug)]
 pub struct TamperReport {
@@ -12,6 +14,17 @@ pub struct TamperReport {
     pub index: usize,
     pub entry_id: String,
     pub reason: String,
+}
+
+// the chain viewed as bytes — only PUBLIC data travels (no keys, no wallet)
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChainSnapshot {
+    pub d1: Vec<Block>,
+    pub d2: Vec<crate::distribution::DistributionBlock>,
+    pub d4: Vec<crate::pedal_chain::PedalBlock>,
+    pub d3_root: String,
+    pub d3_notches: u64,
+    pub d3_inputs: Vec<String>,
 }
 
 pub struct Chain {
@@ -192,4 +205,61 @@ impl Chain {
 
     pub fn is_valid(&self) -> bool { self.audit_d1().is_empty() }
     pub fn interlock_valid(&self) -> bool { self.audit_interlock().is_empty() }
+
+        // pack the four ledgers into a snapshot that can cross the wire
+    pub fn snapshot(&self) -> ChainSnapshot {
+        ChainSnapshot {
+            d1: self.blocks.clone(),
+            d2: self.distribution.blocks.clone(),
+            d4: self.pedal_chain.blocks.clone(),
+            d3_root: self.root_layer.root.clone(),
+            d3_notches: self.root_layer.notches,
+            d3_inputs: self.root_layer.inputs.clone(),
+        }
+    }
+
+    // rebuild a chain from received bytes; adopt ONLY if the math signs off
+    pub fn verify_and_adopt(&mut self, snap: ChainSnapshot) -> Result<(), String> {
+        if snap.d1.is_empty() {
+            return Err("snapshot has no D1 blocks (missing genesis)".into());
+        }
+        // 1. structural self-consistency — hash chains + D3↔D4 interlock
+        let tmp = Chain {
+            blocks: snap.d1.clone(),
+            distribution: DistributionLedger { blocks: snap.d2.clone() },
+            root_layer: RootLayer {
+                root: snap.d3_root.clone(),
+                notches: snap.d3_notches,
+                inputs: snap.d3_inputs.clone(),
+                checkpoints: vec![],
+            },
+            pedal_chain: PedalChain { blocks: snap.d4.clone() },
+        };
+        let reports = tmp.audit();
+        if !reports.is_empty() {
+            return Err(format!("rejecting snapshot: {} structural problem(s) — {}",
+                reports.len(), reports[0].reason));
+        }
+        // 2. cryptographic consent — replay-verify every signature on every sealed block
+        for b in tmp.blocks.iter().skip(1) {
+            if !b.agreement.all_signatures_present() {
+                return Err(format!("rejecting snapshot: block {} fails the seal rule", b.entry_id));
+            }
+            let sigs = &b.agreement.signatures;
+            for (k, sig) in sigs.iter().enumerate() {
+                if !b.agreement.required_signers.contains(&sig.signer) {
+                    return Err(format!("rejecting snapshot: non-required signer in block {}", b.entry_id));
+                }
+                let mut probe = b.agreement.clone();
+                probe.signatures = sigs[..k].to_vec(); // canonical exactly as it was when sig[k] was made
+                let msg = probe.canonical();
+                if !keys::verify(&sig.signer, msg.as_bytes(), &sig.sig_hex) {
+                    return Err(format!("rejecting snapshot: bad signature in block {}", b.entry_id));
+                }
+            }
+        }
+        // 3. every check passed — the math signed off; adopt wholesale
+        *self = tmp;
+        Ok(())
+    }
 }
