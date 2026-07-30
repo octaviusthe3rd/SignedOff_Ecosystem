@@ -38,14 +38,16 @@ direction, so tampering with any layer is detected.
 ## Build & run
 
 ```bash
-                        # 1. Build the Rust chain for Android
-                        cargo ndk -t arm64-v8a -o . build --release
+         # 1. Build the Rust chain for Android
+            cargo ndk -t arm64-v8a -o . build --release
 
-                        # 2. Drop the .so into the Expo module
-                        cp libsignedoff_chain.so \
-                        SignedOffApp/modules/signedoff-chain/android/src/main/jniLibs/arm64-v8a/
+        # 2. Drop the .so into the Expo module
+            cp libsignedoff_chain.so \ SignedOffApp/modules/signedoff-chain/android/src/main/jniLibs/arm64-v8a/
 
-                        # 3. Build the app
-                        cd SignedOffApp
-                        npx expo install
-                        npx expo run:android
+        # 3. Build the app
+            cd SignedOffApp
+            npx expo install
+            npx expo run:android
+
+        #Optional (console app)
+            cargo run # root of repo
