@@ -1,0 +1,6 @@
+{
+  "platforms": ["android"],
+  "android": {
+    "modules": ["com.signedoff.app.ChainModule"]
+  }
+}
